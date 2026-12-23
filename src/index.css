@@ -1165,6 +1165,17 @@ input {
   color: #7dd3fc;
 }
 
+.source-pill--buffering {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--ink-primary);
+}
+
+.quality-toggle-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
 .freelook-reset-btn {
   pointer-events: auto;
   display: inline-flex;

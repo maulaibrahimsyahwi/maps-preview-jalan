@@ -99,7 +99,10 @@ export interface FavoriteRoute {
   createdAt: number;
 }
 
+export type ImageQuality = 'fast' | 'hd';
+
 export interface AppSettings {
   mapillaryToken: string;
   prefer360: boolean;
+  imageQuality: ImageQuality;
 }

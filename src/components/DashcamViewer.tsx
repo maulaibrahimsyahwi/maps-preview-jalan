@@ -54,7 +54,7 @@ export function DashcamViewer({
     const loadUrl = (url: string, allowFallback: boolean) => {
       const cached = preloader.getLoaded(url);
       if (cached && cached.complete && cached.naturalWidth > 0) {
-        promote(url);
+        promote(cached.src || url);
         return;
       }
 

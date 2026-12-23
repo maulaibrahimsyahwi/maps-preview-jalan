@@ -44,7 +44,8 @@ export function App() {
   const [imageryStats, setImageryStats] = useState<ImageryResolutionStats | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [speed, setSpeed] = useState<number>(2);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [speed, setSpeed] = useState<number>(1);
   const [viewMode, setViewMode] = useState<ViewMode>('hybrid');
   const [keyTurnsOnly, setKeyTurnsOnly] = useState(false);
   const [isFreeLook, setIsFreeLook] = useState(false);
@@ -132,6 +133,7 @@ export function App() {
       setFailedPhotoIds(new Set());
       setCurrentIndex(0);
       setIsFreeLook(false);
+      setIsBuffering(false);
       autoPlayTriggeredRef.current = false;
 
       // Seed skeleton frames immediately so minimap & 3D follow-cam work instantly
@@ -147,19 +149,39 @@ export function App() {
       resolveRouteImagery({
         sampledPoints: route.sampledPoints,
         prefer360: currentSettings.prefer360,
+        imageQuality: currentSettings.imageQuality,
         mapillaryToken: currentSettings.mapillaryToken,
         signal: ctrl.signal,
         onUpdate: (updatedFrames, stats) => {
           setFrames(updatedFrames);
           setImageryStats(stats);
 
-          // Automatically begin smooth playback once first segment has resolved
+          // Pre-buffer the very first few street photos immediately before starting auto-play
           if (
             !autoPlayTriggeredRef.current &&
             (stats.photoMatchedPoints >= 3 || stats.progressPercent >= 25 || !stats.isResolving)
           ) {
             autoPlayTriggeredRef.current = true;
-            setIsPlaying(true);
+            const firstPhotos = updatedFrames
+              .slice(0, 12)
+              .filter((f) => f.photo)
+              .slice(0, 3);
+
+            if (firstPhotos.length > 0) {
+              setIsBuffering(true);
+              Promise.all(
+                firstPhotos.map((f) =>
+                  preloader.waitForReady(f.photo!.imageUrl, f.photo!.thumbUrl, 2600),
+                ),
+              ).finally(() => {
+                if (!ctrl.signal.aborted) {
+                  setIsBuffering(false);
+                  setIsPlaying(true);
+                }
+              });
+            } else {
+              setIsPlaying(true);
+            }
           }
         },
       });
@@ -179,6 +201,7 @@ export function App() {
       setIsRouting(true);
       setRouteError(null);
       setIsPlaying(false);
+      setIsBuffering(false);
       setPickMode(null);
 
       try {
@@ -224,53 +247,103 @@ export function App() {
     };
   }, [preloader]);
 
-  // Preload upcoming 14 street photos ahead of current frame
+  // Ordered video buffer: keep up to 20 upcoming frames pre-decoded in strict playback order
   useEffect(() => {
     if (frames.length === 0) return;
-    const upcomingUrls: string[] = [];
-    for (let offset = 0; offset <= 14; offset++) {
+    const ordered: Array<{ url: string; fallbackUrl?: string }> = [];
+    for (let offset = 0; offset <= 20; offset++) {
       const f = frames[currentIndex + offset];
-      if (f?.photo?.imageUrl) {
-        upcomingUrls.push(f.photo.imageUrl);
+      if (f?.photo?.imageUrl && !failedPhotoIds.has(f.photo.id)) {
+        ordered.push({ url: f.photo.imageUrl, fallbackUrl: f.photo.thumbUrl });
       }
     }
-    preloader.preloadUrls(upcomingUrls);
-  }, [frames, currentIndex, preloader]);
+    preloader.preloadOrdered(ordered);
+  }, [frames, currentIndex, preloader, failedPhotoIds]);
 
-  // Playback interval engine (with Key-Turns-Only support)
+  // Buffer-aware playback engine: NEVER skips past a frame before its lightweight WebP is ready
   useEffect(() => {
-    if (!isPlaying || frames.length < 2) return;
+    if (!isPlaying || frames.length < 2) {
+      setIsBuffering(false);
+      return;
+    }
 
+    let cancelled = false;
     const current = frames[currentIndex];
-    const hasPhoto = Boolean(current?.photo) && viewMode !== 'map3d';
-    // Slightly faster step cadence on 3D-only segments so empty stretches glide briskly
-    const baseMs = hasPhoto ? 920 : 480;
-    const intervalMs = Math.max(120, Math.round(baseMs / Math.max(0.5, speed)));
+    const hasPhoto =
+      Boolean(current?.photo) &&
+      !failedPhotoIds.has(current.photo!.id) &&
+      viewMode !== 'map3d';
+    const baseMs = hasPhoto ? 760 : 420;
+    const intervalMs = Math.max(140, Math.round(baseMs / Math.max(0.5, speed)));
 
-    const timer = window.setTimeout(() => {
-      setCurrentIndex((prev) => {
-        if (prev >= frames.length - 1) {
-          setIsPlaying(false);
-          showToast('Perjalanan selesai — Anda telah tiba di tujuan');
-          return prev;
+    // Compute exact next index before waiting
+    const computeNextIndex = (): number | null => {
+      if (currentIndex >= frames.length - 1) return null;
+      const next = currentIndex + 1;
+      if (keyTurnsOnly && !frames[next]?.routePoint.isNearTurn) {
+        for (let j = next + 1; j < frames.length; j++) {
+          if (frames[j].routePoint.isNearTurn) return j;
         }
+        return frames.length - 1;
+      }
+      return next;
+    };
 
-        const next = prev + 1;
-        if (keyTurnsOnly && !frames[next]?.routePoint.isNearTurn) {
-          // Jump smoothly to the next turn approach zone
-          for (let j = next + 1; j < frames.length; j++) {
-            if (frames[j].routePoint.isNearTurn) {
-              return j;
-            }
-          }
-          return frames.length - 1;
+    const timer = window.setTimeout(async () => {
+      if (cancelled) return;
+
+      const nextIdx = computeNextIndex();
+      if (nextIdx === null) {
+        setIsPlaying(false);
+        setIsBuffering(false);
+        showToast('Perjalanan selesai — Anda telah tiba di tujuan');
+        return;
+      }
+
+      const nextFrame = frames[nextIdx];
+      const nextPhoto =
+        viewMode !== 'map3d' &&
+        nextFrame?.photo &&
+        !failedPhotoIds.has(nextFrame.photo.id)
+          ? nextFrame.photo
+          : null;
+
+      if (nextPhoto && !preloader.isReady(nextPhoto.imageUrl)) {
+        setIsBuffering(true);
+        const loaded = await preloader.waitForReady(
+          nextPhoto.imageUrl,
+          nextPhoto.thumbUrl,
+          3200,
+        );
+        if (cancelled) return;
+        setIsBuffering(false);
+
+        if (!loaded) {
+          handlePhotoFailed(nextPhoto.id);
         }
-        return next;
-      });
+      }
+
+      if (!cancelled) {
+        setCurrentIndex(nextIdx);
+      }
     }, intervalMs);
 
-    return () => window.clearTimeout(timer);
-  }, [isPlaying, frames, currentIndex, speed, viewMode, keyTurnsOnly, showToast]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    isPlaying,
+    frames,
+    currentIndex,
+    speed,
+    viewMode,
+    keyTurnsOnly,
+    failedPhotoIds,
+    preloader,
+    handlePhotoFailed,
+    showToast,
+  ]);
 
   // Select alternative route
   const handleSelectRoute = useCallback(
@@ -601,6 +674,7 @@ export function App() {
           effectiveMode={effectiveMode}
           isFreeLook={isFreeLook}
           isResolving={imageryStats?.isResolving ?? false}
+          isBuffering={isBuffering}
           onResetCamera={() => setIsFreeLook(false)}
         />
       )}
@@ -625,6 +699,7 @@ export function App() {
           frames={frames}
           currentIndex={currentIndex}
           isPlaying={isPlaying}
+          isBuffering={isBuffering}
           speed={speed}
           viewMode={viewMode}
           keyTurnsOnly={keyTurnsOnly}

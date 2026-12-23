@@ -279,6 +279,7 @@ export function SearchOverlay({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [draftToken, setDraftToken] = useState(settings.mapillaryToken);
   const [draftPrefer360, setDraftPrefer360] = useState(settings.prefer360);
+  const [draftQuality, setDraftQuality] = useState(settings.imageQuality);
 
   const activeRoute = routes[activeRouteIndex] ?? null;
 
@@ -329,6 +330,7 @@ export function SearchOverlay({
             onClick={() => {
               setDraftToken(settings.mapillaryToken);
               setDraftPrefer360(settings.prefer360);
+              setDraftQuality(settings.imageQuality);
               setSettingsOpen((s) => !s);
             }}
           >
@@ -351,10 +353,26 @@ export function SearchOverlay({
 
       {settingsOpen && (
         <div className="settings-drawer">
-          <div className="settings-drawer__title">Sumber Foto Jalan (100% Gratis)</div>
+          <div className="settings-drawer__title">Kualitas & Sumber Foto Jalan</div>
           <p className="settings-drawer__desc">
-            Secara default memakai <strong>KartaView (GrabMaps)</strong> tanpa API key. Anda bisa menambahkan token gratis <strong>Mapillary</strong> untuk menambal ruas yang belum tercakup.
+            Mode <strong>Cepat</strong> mengompres foto jalan menjadi ~60–75 KB (WebP) agar lancar diputar seperti video di jaringan seluler/Wi-Fi.
           </p>
+          <div className="quality-toggle-row" role="group" aria-label="Kualitas foto video">
+            <button
+              type="button"
+              className={`mode-chip ${draftQuality === 'fast' ? 'is-active' : ''}`}
+              onClick={() => setDraftQuality('fast')}
+            >
+              <span>Cepat (~70 KB)</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-chip ${draftQuality === 'hd' ? 'is-active' : ''}`}
+              onClick={() => setDraftQuality('hd')}
+            >
+              <span>HD (~200 KB)</span>
+            </button>
+          </div>
           <label className="settings-checkbox">
             <input
               type="checkbox"
@@ -364,7 +382,7 @@ export function SearchOverlay({
             <span>Prioritaskan kamera 360° jika tersedia</span>
           </label>
           <label className="settings-label" htmlFor="input-mapillary-token">
-            Mapillary Client Token (opsional)
+            Mapillary Client Token (opsional, gratis)
           </label>
           <input
             id="input-mapillary-token"
@@ -390,6 +408,7 @@ export function SearchOverlay({
                 onSaveSettings({
                   mapillaryToken: draftToken.trim(),
                   prefer360: draftPrefer360,
+                  imageQuality: draftQuality,
                 });
                 setSettingsOpen(false);
               }}

@@ -1,5 +1,6 @@
 import { absAngleDiff, computeBearing, haversineMeters } from './geometry';
 import type {
+  ImageQuality,
   ImageryResolutionStats,
   PlaybackFrame,
   SampledRoutePoint,
@@ -7,6 +8,7 @@ import type {
 } from './types';
 
 const KARTAVIEW_API = 'https://api.kartaview.org/2.0';
+const KV_CDN_PREFIX = 'https://cdn.kartaview.org/pr:sharp/';
 
 interface KvRawPhoto {
   id: string | number;
@@ -19,8 +21,10 @@ interface KvRawPhoto {
   projection?: string;
   fieldOfView?: string | number;
   imageProcUrl?: string;
+  imageLthUrl?: string;
   imageThUrl?: string;
   fileurlProc?: string;
+  fileurlLTh?: string;
   fileurlTh?: string;
   shotDate?: string;
   dateAdded?: string;
@@ -37,15 +41,57 @@ interface KvResponse {
   };
 }
 
-function parseRawKvPhoto(raw: KvRawPhoto): StreetPhoto | null {
+/**
+ * Rewrites KartaView CDN imgproxy URLs to fast, bandwidth-friendly WebP sizes:
+ * - SPHERE 360°: raw is ~4.3 MB (13000×6500) -> resized WebP is ~60 KB (1440×720) — 70x smaller!
+ * - PLANE Dashcam: raw is ~1.0 MB (2592×1944) -> resized WebP is ~70 KB (854×540) — 14x smaller!
+ */
+export function optimizeKvImageUrl(
+  rawUrl: string,
+  projection: 'SPHERE' | 'PLANE',
+  quality: ImageQuality,
+): string {
+  if (!rawUrl || !rawUrl.startsWith(KV_CDN_PREFIX)) return rawUrl;
+  const payload = rawUrl.slice(KV_CDN_PREFIX.length);
+  if (!payload) return rawUrl;
+
+  if (projection === 'SPHERE') {
+    const spec =
+      quality === 'hd' ? 'rs:fit:2048:1024/q:82/f:webp' : 'rs:fit:1440:720/q:75/f:webp';
+    return `${KV_CDN_PREFIX}${spec}/${payload}`;
+  }
+
+  const spec =
+    quality === 'hd' ? 'rs:fit:1280:960/q:82/f:webp' : 'rs:fit:854:540/q:75/f:webp';
+  return `${KV_CDN_PREFIX}${spec}/${payload}`;
+}
+
+function parseRawKvPhoto(raw: KvRawPhoto, quality: ImageQuality): StreetPhoto | null {
   const lat = Number(raw.matchLat || raw.lat);
   const lng = Number(raw.matchLng || raw.lng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
     return null;
   }
 
-  const imageUrl = raw.imageProcUrl || raw.fileurlProc || raw.imageThUrl || raw.fileurlTh;
-  if (!imageUrl) return null;
+  const fov = Number(raw.fieldOfView) || 0;
+  const isSphere = raw.projection?.toUpperCase() === 'SPHERE' || fov >= 300;
+  const projection: 'SPHERE' | 'PLANE' = isSphere ? 'SPHERE' : 'PLANE';
+
+  // For SPHERE we must transform imageProcUrl (equirectangular 2:1);
+  // for PLANE dashcam, imageLthUrl (1280x960) is already lighter and faster to resize on CDN!
+  const baseUrl = isSphere
+    ? raw.imageProcUrl || raw.imageLthUrl || raw.imageThUrl
+    : raw.imageLthUrl || raw.imageProcUrl || raw.imageThUrl;
+
+  if (!baseUrl) return null;
+
+  const imageUrl = optimizeKvImageUrl(baseUrl, projection, quality);
+  // Lightweight JPEG fallback if WebP transform returns an error
+  const fallbackBase = isSphere
+    ? raw.imageProcUrl
+      ? optimizeKvImageUrl(raw.imageProcUrl, 'SPHERE', 'fast').replace('/f:webp', '')
+      : raw.imageLthUrl || raw.imageThUrl || imageUrl
+    : raw.imageLthUrl || raw.imageThUrl || imageUrl;
 
   const headingNum = Number(raw.heading);
   const headersNum = Number(raw.headers);
@@ -56,18 +102,15 @@ function parseRawKvPhoto(raw: KvRawPhoto): StreetPhoto | null {
     heading = ((headersNum % 360) + 360) % 360;
   }
 
-  const fov = Number(raw.fieldOfView) || 0;
-  const isSphere = raw.projection?.toUpperCase() === 'SPHERE' || fov >= 300;
-
   return {
     id: `kv-${raw.id}`,
     lat,
     lng,
     heading,
-    projection: isSphere ? 'SPHERE' : 'PLANE',
+    projection,
     fieldOfView: isSphere ? 360 : fov || 90,
     imageUrl,
-    thumbUrl: raw.imageThUrl || raw.fileurlTh || imageUrl,
+    thumbUrl: fallbackBase,
     shotDate: raw.shotDate || raw.dateAdded || '',
     sequenceId: String(raw.sequenceId ?? ''),
     sequenceIndex: Number(raw.sequenceIndex ?? 0),
@@ -108,7 +151,6 @@ function enrichSequenceHeadings(photos: StreetPhoto[]): void {
 class PhotoSpatialIndex {
   private cells = new Map<string, StreetPhoto[]>();
   private seen = new Set<string>();
-  // ~110m per grid cell
   private cellSize = 0.001;
 
   private keyFor(lat: number, lng: number): string {
@@ -163,7 +205,6 @@ function scoreCandidate(
   const maxDist = photo.projection === 'SPHERE' ? 42 : 34;
   if (dist > maxDist) return null;
 
-  // For flat dashcam photos, reject opposite-direction captures so user never rides backwards
   let directionBonus = 0;
   if (photo.projection === 'PLANE') {
     if (photo.heading !== null) {
@@ -172,11 +213,9 @@ function scoreCandidate(
       directionBonus = (68 - diff) * 0.45;
     }
   } else {
-    // 360° sphere can look in ANY road direction cleanly
     directionBonus = prefer360 ? 38 : 18;
     if (photo.heading !== null) {
       const diff = absAngleDiff(photo.heading, point.bearing);
-      // Slight preference for same-lane direction on divided highways
       directionBonus += diff < 60 ? 10 : 0;
     }
   }
@@ -212,7 +251,6 @@ export function matchPhotosToRoute(
     let bestScore = -Infinity;
 
     for (const c of candidates) {
-      // Avoid repeating exact same photo on consecutive sampled points if a fresh neighbor exists
       const repeatPenalty = c.id === lastPhotoId ? -22 : 0;
       const score = scoreCandidate(c, pt, prevSeqId, prefer360);
       if (score !== null && score + repeatPenalty > bestScore) {
@@ -251,6 +289,7 @@ async function fetchKvNearby(
   lat: number,
   lng: number,
   radius: number,
+  quality: ImageQuality,
   signal: AbortSignal,
 ): Promise<StreetPhoto[]> {
   const url = `${KARTAVIEW_API}/photo/?lat=${lat.toFixed(6)}&lng=${lng.toFixed(6)}&radius=${radius}&orderBy=id&orderDirection=desc&itemsPerPage=24`;
@@ -260,7 +299,7 @@ async function fetchKvNearby(
   const rows = data.result?.data ?? [];
   const parsed: StreetPhoto[] = [];
   for (const r of rows) {
-    const p = parseRawKvPhoto(r);
+    const p = parseRawKvPhoto(r, quality);
     if (p) parsed.push(p);
   }
   return parsed;
@@ -269,6 +308,7 @@ async function fetchKvNearby(
 async function fetchKvSequencePage(
   sequenceId: string,
   page: number,
+  quality: ImageQuality,
   signal: AbortSignal,
 ): Promise<StreetPhoto[]> {
   const url = `${KARTAVIEW_API}/photo/?sequenceId=${encodeURIComponent(sequenceId)}&page=${page}&itemsPerPage=150`;
@@ -278,7 +318,7 @@ async function fetchKvSequencePage(
   const rows = data.result?.data ?? [];
   const parsed: StreetPhoto[] = [];
   for (const r of rows) {
-    const p = parseRawKvPhoto(r);
+    const p = parseRawKvPhoto(r, quality);
     if (p) parsed.push(p);
   }
   return parsed;
@@ -300,11 +340,13 @@ async function fetchMapillaryGap(
   lat: number,
   lng: number,
   token: string,
+  quality: ImageQuality,
   signal: AbortSignal,
 ): Promise<StreetPhoto[]> {
-  const delta = 0.0028; // ~300m box
+  const delta = 0.0028;
   const bbox = `${(lng - delta).toFixed(5)},${(lat - delta).toFixed(5)},${(lng + delta).toFixed(5)},${(lat + delta).toFixed(5)}`;
-  const fields = 'id,geometry,computed_geometry,compass_angle,is_pano,thumb_1024_url,thumb_2048_url,captured_at,sequence';
+  const fields =
+    'id,geometry,computed_geometry,compass_angle,is_pano,thumb_1024_url,thumb_2048_url,captured_at,sequence';
   const url = `https://graph.mapillary.com/images?access_token=${encodeURIComponent(token)}&fields=${fields}&bbox=${bbox}&limit=120`;
   const res = await fetch(url, { signal });
   if (!res.ok) return [];
@@ -312,14 +354,21 @@ async function fetchMapillaryGap(
   const out: StreetPhoto[] = [];
   for (const img of json.data ?? []) {
     const coords = img.computed_geometry?.coordinates ?? img.geometry?.coordinates;
-    const imageUrl = img.thumb_2048_url || img.thumb_1024_url;
+    // Prefer lighter thumb_1024_url in fast video mode
+    const imageUrl =
+      quality === 'fast'
+        ? img.thumb_1024_url || img.thumb_2048_url
+        : img.thumb_2048_url || img.thumb_1024_url;
     if (!coords || !imageUrl) continue;
     const shotDate = img.captured_at ? new Date(img.captured_at).toISOString().slice(0, 10) : '';
     out.push({
       id: `mly-${img.id}`,
       lat: coords[1],
       lng: coords[0],
-      heading: typeof img.compass_angle === 'number' ? ((img.compass_angle % 360) + 360) % 360 : null,
+      heading:
+        typeof img.compass_angle === 'number'
+          ? ((img.compass_angle % 360) + 360) % 360
+          : null,
       projection: img.is_pano ? 'SPHERE' : 'PLANE',
       fieldOfView: img.is_pano ? 360 : 90,
       imageUrl,
@@ -336,19 +385,14 @@ async function fetchMapillaryGap(
 export interface ResolveRouteImageryOptions {
   sampledPoints: SampledRoutePoint[];
   prefer360: boolean;
+  imageQuality: ImageQuality;
   mapillaryToken?: string;
   signal: AbortSignal;
   onUpdate: (frames: PlaybackFrame[], stats: ImageryResolutionStats) => void;
 }
 
-/**
- * Sequence-aware progressive resolver:
- * 1. Walks along route corridor, skipping points already covered by fetched sequences.
- * 2. When finding a photo at an uncovered segment, fetches its 150-photo sequence window in 1 call!
- * 3. Streams updates live so user can start watching immediately while background buffering completes.
- */
 export async function resolveRouteImagery(options: ResolveRouteImageryOptions): Promise<void> {
-  const { sampledPoints, prefer360, mapillaryToken, signal, onUpdate } = options;
+  const { sampledPoints, prefer360, imageQuality, mapillaryToken, signal, onUpdate } = options;
   const totalPoints = sampledPoints.length;
   const spatialIndex = new PhotoSpatialIndex();
   const fetchedSeqPages = new Set<string>();
@@ -380,20 +424,19 @@ export async function resolveRouteImagery(options: ResolveRouteImageryOptions): 
     });
   };
 
-  // Emit initial immediate skeleton (allows instant 3D view while first photos arrive)
   emitProgress(0, true, 'Mencari foto jalan KartaView di titik awal...');
 
-  // Budget cap to stay safely inside KartaView's generous free public rate limit
   const MAX_API_CALLS = 24;
-  const PROBE_STEP_METERS = Math.max(180, (sampledPoints[totalPoints - 1]?.distFromStart ?? 1000) / 16);
+  const PROBE_STEP_METERS = Math.max(
+    180,
+    (sampledPoints[totalPoints - 1]?.distFromStart ?? 1000) / 16,
+  );
   let lastProbedDist = -9999;
 
   for (let i = 0; i < totalPoints; i++) {
     if (signal.aborted) return;
 
     const pt = sampledPoints[i];
-
-    // Check if this point is ALREADY covered by our pooled sequences!
     const existingCandidates = spatialIndex.queryNear(pt.lat, pt.lng);
     const alreadyCovered = existingCandidates.some(
       (c) => scoreCandidate(c, pt, null, prefer360) !== null,
@@ -401,31 +444,34 @@ export async function resolveRouteImagery(options: ResolveRouteImageryOptions): 
 
     if (alreadyCovered) {
       if (i % 12 === 0) {
-        emitProgress(i, true, `Memuat foto jalan sepanjang rute (${spatialIndex.size} frame ditemukan)...`);
+        emitProgress(
+          i,
+          true,
+          `Memuat foto jalan sepanjang rute (${spatialIndex.size} frame ditemukan)...`,
+        );
       }
       continue;
     }
 
-    // Avoid over-probing consecutive dead zones (e.g. closed alleys)
-    if (pt.distFromStart - lastProbedDist < PROBE_STEP_METERS && i !== 0 && i !== totalPoints - 1) {
+    if (
+      pt.distFromStart - lastProbedDist < PROBE_STEP_METERS &&
+      i !== 0 &&
+      i !== totalPoints - 1
+    ) {
       continue;
     }
 
-    if (apiCallsUsed >= MAX_API_CALLS) {
-      break;
-    }
-
+    if (apiCallsUsed >= MAX_API_CALLS) break;
     lastProbedDist = pt.distFromStart;
 
     try {
       apiCallsUsed++;
-      const nearby = await fetchKvNearby(pt.lat, pt.lng, 120, signal);
+      const nearby = await fetchKvNearby(pt.lat, pt.lng, 120, imageQuality, signal);
       if (signal.aborted) return;
 
       if (nearby.length > 0) {
         spatialIndex.addMany(nearby);
 
-        // Pick top sequence(s) matching this route point to expand in 1 batch call (150 frames!)
         const rankedSeqs = nearby
           .filter((p) => p.sequenceId)
           .map((p) => ({
@@ -441,13 +487,17 @@ export async function resolveRouteImagery(options: ResolveRouteImageryOptions): 
           if (!fetchedSeqPages.has(pageKey)) {
             fetchedSeqPages.add(pageKey);
             apiCallsUsed++;
-            const seqBatch = await fetchKvSequencePage(bestSeq.sequenceId, basePage, signal);
+            const seqBatch = await fetchKvSequencePage(
+              bestSeq.sequenceId,
+              basePage,
+              imageQuality,
+              signal,
+            );
             if (signal.aborted) return;
             if (seqBatch.length > 0) {
               enrichSequenceHeadings(seqBatch);
               spatialIndex.addMany(seqBatch);
 
-              // Check if sequence continues forward along route into an adjacent page
               const tailPt = sampledPoints[Math.min(totalPoints - 1, i + 10)];
               const firstInBatch = seqBatch[0];
               const lastInBatch = seqBatch[seqBatch.length - 1];
@@ -456,10 +506,19 @@ export async function resolveRouteImagery(options: ResolveRouteImageryOptions): 
                 const distToStart = haversineMeters(tailPt, firstInBatch);
                 const nextPage = distToEnd < distToStart ? basePage + 1 : basePage - 1;
                 const nextKey = `${bestSeq.sequenceId}:${nextPage}`;
-                if (nextPage >= 1 && !fetchedSeqPages.has(nextKey) && Math.min(distToEnd, distToStart) < 350) {
+                if (
+                  nextPage >= 1 &&
+                  !fetchedSeqPages.has(nextKey) &&
+                  Math.min(distToEnd, distToStart) < 350
+                ) {
                   fetchedSeqPages.add(nextKey);
                   apiCallsUsed++;
-                  const nextBatch = await fetchKvSequencePage(bestSeq.sequenceId, nextPage, signal);
+                  const nextBatch = await fetchKvSequencePage(
+                    bestSeq.sequenceId,
+                    nextPage,
+                    imageQuality,
+                    signal,
+                  );
                   if (signal.aborted) return;
                   enrichSequenceHeadings(nextBatch);
                   spatialIndex.addMany(nextBatch);
@@ -468,10 +527,19 @@ export async function resolveRouteImagery(options: ResolveRouteImageryOptions): 
             }
           }
         }
-      } else if (mapillaryToken && mapillaryToken.trim().length > 10 && apiCallsUsed < MAX_API_CALLS) {
-        // Optional Mapillary free-token fallback for uncovered road segments
+      } else if (
+        mapillaryToken &&
+        mapillaryToken.trim().length > 10 &&
+        apiCallsUsed < MAX_API_CALLS
+      ) {
         apiCallsUsed++;
-        const mlyPhotos = await fetchMapillaryGap(pt.lat, pt.lng, mapillaryToken.trim(), signal);
+        const mlyPhotos = await fetchMapillaryGap(
+          pt.lat,
+          pt.lng,
+          mapillaryToken.trim(),
+          imageQuality,
+          signal,
+        );
         if (signal.aborted) return;
         spatialIndex.addMany(mlyPhotos);
       }
@@ -480,16 +548,14 @@ export async function resolveRouteImagery(options: ResolveRouteImageryOptions): 
         i,
         true,
         spatialIndex.size > 0
-          ? `Memindai rute · ${spatialIndex.size} foto siap diputar`
+          ? `Memindai rute · ${spatialIndex.size} foto ringan siap diputar`
           : 'Memindai foto jalan sepanjang rute...',
       );
     } catch (err) {
       if ((err as Error).name === 'AbortError') return;
-      // Gracefully continue so partial failures never stop playback
     }
   }
 
-  // Final enrichment across all collected sequence frames
   enrichSequenceHeadings(spatialIndex.getAll());
   if (!signal.aborted) {
     emitProgress(totalPoints - 1, false, 'Rute siap diputar');
@@ -497,34 +563,142 @@ export async function resolveRouteImagery(options: ResolveRouteImageryOptions): 
 }
 
 /**
- * Sliding-window image preloader so consecutive frames switch smoothly without flicker.
+ * Prioritized, concurrency-limited video frame preloader:
+ * - Downloads frames in STRICT playback order (current+1, current+2, ...) with max 6 parallel connections
+ *   so immediate next frames never starve behind distant frames.
+ * - Pre-decodes bitmaps (`img.decode()`) before marking ready, eliminating UI hitching.
+ * - Supports `waitForReady(url, timeoutMs)` so playback waits smoothly instead of skipping unloaded frames!
  */
 export class FramePreloader {
   private cache = new Map<string, HTMLImageElement>();
-  private inFlight = new Set<string>();
-  private maxEntries = 64;
+  private failed = new Set<string>();
+  private inFlight = new Map<string, Promise<HTMLImageElement | null>>();
+  private queue: Array<{ url: string; fallbackUrl?: string }> = [];
+  private activeCount = 0;
+  private maxConcurrent = 6;
+  private maxEntries = 90;
+  private listeners = new Set<() => void>();
 
-  preloadUrls(urls: string[]): void {
-    for (const url of urls) {
-      if (!url || this.cache.has(url) || this.inFlight.has(url)) continue;
-      this.inFlight.add(url);
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.decoding = 'async';
-      img.onload = () => {
-        this.inFlight.delete(url);
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private notify(): void {
+    for (const fn of this.listeners) fn();
+  }
+
+  /**
+   * Replace pending queue with prioritized upcoming frames so seeking or advancing
+   * always downloads the immediately needed frames first.
+   */
+  preloadOrdered(items: Array<{ url: string; fallbackUrl?: string }>): void {
+    const nextQueue: Array<{ url: string; fallbackUrl?: string }> = [];
+    const seen = new Set<string>();
+
+    for (const item of items) {
+      if (!item.url || seen.has(item.url)) continue;
+      seen.add(item.url);
+      if (this.cache.has(item.url) || this.failed.has(item.url) || this.inFlight.has(item.url)) {
+        continue;
+      }
+      nextQueue.push(item);
+    }
+
+    this.queue = nextQueue;
+    this.pump();
+  }
+
+  private pump(): void {
+    while (this.activeCount < this.maxConcurrent && this.queue.length > 0) {
+      const next = this.queue.shift()!;
+      if (this.cache.has(next.url) || this.failed.has(next.url) || this.inFlight.has(next.url)) {
+        continue;
+      }
+      this.startFetch(next.url, next.fallbackUrl);
+    }
+  }
+
+  private startFetch(url: string, fallbackUrl?: string): Promise<HTMLImageElement | null> {
+    const existing = this.inFlight.get(url);
+    if (existing) return existing;
+
+    this.activeCount++;
+    const loadOne = (src: string): Promise<HTMLImageElement | null> =>
+      new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.decoding = 'async';
+        img.onload = () => {
+          if (typeof img.decode === 'function') {
+            img
+              .decode()
+              .then(() => resolve(img))
+              .catch(() => resolve(img));
+          } else {
+            resolve(img);
+          }
+        };
+        img.onerror = () => resolve(null);
+        img.src = src;
+      });
+
+    const promise = (async () => {
+      let img = await loadOne(url);
+      if (!img && fallbackUrl && fallbackUrl !== url) {
+        img = await loadOne(fallbackUrl);
+      }
+
+      this.inFlight.delete(url);
+      this.activeCount = Math.max(0, this.activeCount - 1);
+
+      if (img && img.naturalWidth > 0) {
         this.cache.set(url, img);
         this.evictIfNeeded();
-      };
-      img.onerror = () => {
-        this.inFlight.delete(url);
-      };
-      img.src = url;
-    }
+      } else {
+        this.failed.add(url);
+      }
+
+      this.notify();
+      this.pump();
+      return img;
+    })();
+
+    this.inFlight.set(url, promise);
+    return promise;
+  }
+
+  isReady(url: string): boolean {
+    const img = this.cache.get(url);
+    return Boolean(img && img.complete && img.naturalWidth > 0);
+  }
+
+  isFailed(url: string): boolean {
+    return this.failed.has(url);
   }
 
   getLoaded(url: string): HTMLImageElement | undefined {
     return this.cache.get(url);
+  }
+
+  /**
+   * Ensures a specific frame URL is downloaded & decoded before advancing playback.
+   * Resolves to the loaded image (or null on failure/timeout).
+   */
+  async waitForReady(
+    url: string,
+    fallbackUrl?: string,
+    timeoutMs = 3200,
+  ): Promise<HTMLImageElement | null> {
+    if (this.isReady(url)) return this.cache.get(url)!;
+    if (this.failed.has(url)) return null;
+
+    // Immediately kick off download ahead of queue
+    const fetchPromise = this.inFlight.get(url) ?? this.startFetch(url, fallbackUrl);
+    const timeoutPromise = new Promise<null>((resolve) =>
+      window.setTimeout(() => resolve(null), timeoutMs),
+    );
+    return Promise.race([fetchPromise, timeoutPromise]);
   }
 
   private evictIfNeeded(): void {
@@ -536,7 +710,10 @@ export class FramePreloader {
   }
 
   clear(): void {
+    this.queue = [];
     this.cache.clear();
+    this.failed.clear();
     this.inFlight.clear();
+    this.activeCount = 0;
   }
 }

@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CornerUpRight,
   Layers,
+  Loader2,
   Pause,
   Play,
   Share2,
@@ -29,6 +30,7 @@ interface VideoControlsProps {
   frames: PlaybackFrame[];
   currentIndex: number;
   isPlaying: boolean;
+  isBuffering: boolean;
   speed: number;
   viewMode: ViewMode;
   keyTurnsOnly: boolean;
@@ -50,6 +52,7 @@ export function VideoControls({
   frames,
   currentIndex,
   isPlaying,
+  isBuffering,
   speed,
   viewMode,
   keyTurnsOnly,
@@ -218,11 +221,23 @@ export function VideoControls({
             type="button"
             id="btn-play-pause"
             className="play-btn"
-            title={isPlaying ? 'Jeda (Spasi)' : 'Putar Otomatis (Spasi)'}
+            title={
+              isBuffering
+                ? 'Sedang buffering frame berikutnya (klik untuk jeda)'
+                : isPlaying
+                  ? 'Jeda (Spasi)'
+                  : 'Putar Otomatis (Spasi)'
+            }
             aria-label={isPlaying ? 'Jeda' : 'Putar'}
             onClick={onTogglePlay}
           >
-            {isPlaying ? <Pause size={18} /> : <Play size={18} />}
+            {isPlaying && isBuffering ? (
+              <Loader2 size={18} className="spin" />
+            ) : isPlaying ? (
+              <Pause size={18} />
+            ) : (
+              <Play size={18} />
+            )}
           </button>
 
           <button

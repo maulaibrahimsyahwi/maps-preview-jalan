@@ -25,14 +25,15 @@ export function saveFavorites(items: FavoriteRoute[]): void {
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return { mapillaryToken: '', prefer360: true };
+    if (!raw) return { mapillaryToken: '', prefer360: true, imageQuality: 'fast' };
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
     return {
       mapillaryToken: typeof parsed.mapillaryToken === 'string' ? parsed.mapillaryToken : '',
       prefer360: typeof parsed.prefer360 === 'boolean' ? parsed.prefer360 : true,
+      imageQuality: parsed.imageQuality === 'hd' ? 'hd' : 'fast',
     };
   } catch {
-    return { mapillaryToken: '', prefer360: true };
+    return { mapillaryToken: '', prefer360: true, imageQuality: 'fast' };
   }
 }
 

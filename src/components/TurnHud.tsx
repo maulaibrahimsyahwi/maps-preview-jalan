@@ -10,6 +10,7 @@ import {
   Camera,
   Compass,
   Flag,
+  Loader2,
   RotateCcw,
   Undo2,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ interface TurnHudProps {
   effectiveMode: FrameVisualMode;
   isFreeLook: boolean;
   isResolving: boolean;
+  isBuffering: boolean;
   onResetCamera: () => void;
 }
 
@@ -54,6 +56,7 @@ export function TurnHud({
   effectiveMode,
   isFreeLook,
   isResolving,
+  isBuffering,
   onResetCamera,
 }: TurnHudProps) {
   const currDist = frame.routePoint.distFromStart;
@@ -97,7 +100,12 @@ export function TurnHud({
             <span className="mono">~{formatDuration(remainingSec)}</span>
             <span className="sep">•</span>
 
-            {effectiveMode === 'sphere360' && (
+            {isBuffering ? (
+              <span className="source-pill source-pill--buffering">
+                <Loader2 size={11} className="spin" />
+                <span>Buffering frame...</span>
+              </span>
+            ) : effectiveMode === 'sphere360' ? (
               <span className="source-pill source-pill--360">
                 <Compass size={11} />
                 <span>
@@ -105,9 +113,7 @@ export function TurnHud({
                   {shotDateLabel ? ` · ${shotDateLabel}` : ''}
                 </span>
               </span>
-            )}
-
-            {effectiveMode === 'dashcam' && (
+            ) : effectiveMode === 'dashcam' ? (
               <span className="source-pill source-pill--dashcam">
                 <Camera size={11} />
                 <span>
@@ -115,9 +121,7 @@ export function TurnHud({
                   {shotDateLabel ? ` · ${shotDateLabel}` : ''}
                 </span>
               </span>
-            )}
-
-            {effectiveMode === 'map3d' && (
+            ) : (
               <span className="source-pill source-pill--3d">
                 <Box size={11} />
                 <span>
