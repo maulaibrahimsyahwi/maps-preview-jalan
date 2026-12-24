@@ -277,9 +277,12 @@ export function SearchOverlay({
 }: SearchOverlayProps) {
   const [activeTab, setActiveTab] = useState<'route' | 'favorites'>('route');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [draftProvider, setDraftProvider] = useState(settings.provider);
+  const [draftGoogleKey, setDraftGoogleKey] = useState(settings.googleMapsApiKey);
   const [draftToken, setDraftToken] = useState(settings.mapillaryToken);
   const [draftPrefer360, setDraftPrefer360] = useState(settings.prefer360);
   const [draftQuality, setDraftQuality] = useState(settings.imageQuality);
+  const [draftBasemap, setDraftBasemap] = useState(settings.fallbackBasemap);
 
   const activeRoute = routes[activeRouteIndex] ?? null;
 
@@ -316,7 +319,11 @@ export function SearchOverlay({
           </div>
           <div>
             <h1 className="brand-title">JalanView</h1>
-            <p className="brand-tagline">Preview video jalan otomatis · 100% gratis</p>
+            <p className="brand-tagline">
+              {settings.provider === 'google' && settings.googleMapsApiKey
+                ? 'Mode Google Street View · 360° penuh'
+                : 'Preview video jalan otomatis · 100% gratis'}
+            </p>
           </div>
         </div>
 
@@ -325,12 +332,15 @@ export function SearchOverlay({
             type="button"
             id="btn-open-settings"
             className="ghost-icon-btn"
-            title="Pengaturan Sumber Foto"
+            title="Pengaturan Sumber Foto & Google Street View"
             aria-label="Pengaturan"
             onClick={() => {
+              setDraftProvider(settings.provider);
+              setDraftGoogleKey(settings.googleMapsApiKey);
               setDraftToken(settings.mapillaryToken);
               setDraftPrefer360(settings.prefer360);
               setDraftQuality(settings.imageQuality);
+              setDraftBasemap(settings.fallbackBasemap);
               setSettingsOpen((s) => !s);
             }}
           >
@@ -353,45 +363,107 @@ export function SearchOverlay({
 
       {settingsOpen && (
         <div className="settings-drawer">
-          <div className="settings-drawer__title">Kualitas & Sumber Foto Jalan</div>
-          <p className="settings-drawer__desc">
-            Mode <strong>Cepat</strong> mengompres foto jalan menjadi ~60–75 KB (WebP) agar lancar diputar seperti video di jaringan seluler/Wi-Fi.
-          </p>
-          <div className="quality-toggle-row" role="group" aria-label="Kualitas foto video">
+          <div className="settings-drawer__title">Sumber Street View</div>
+          <div className="quality-toggle-row" role="group" aria-label="Pilih sumber Street View">
             <button
               type="button"
-              className={`mode-chip ${draftQuality === 'fast' ? 'is-active' : ''}`}
-              onClick={() => setDraftQuality('fast')}
+              id="btn-provider-free"
+              className={`mode-chip ${draftProvider === 'free' ? 'is-active' : ''}`}
+              onClick={() => setDraftProvider('free')}
             >
-              <span>Cepat (~70 KB)</span>
+              <span>Gratis (KartaView)</span>
             </button>
             <button
               type="button"
-              className={`mode-chip ${draftQuality === 'hd' ? 'is-active' : ''}`}
-              onClick={() => setDraftQuality('hd')}
+              id="btn-provider-google"
+              className={`mode-chip ${draftProvider === 'google' ? 'is-active' : ''}`}
+              onClick={() => setDraftProvider('google')}
             >
-              <span>HD (~200 KB)</span>
+              <span>Google SV (Key)</span>
             </button>
           </div>
-          <label className="settings-checkbox">
-            <input
-              type="checkbox"
-              checked={draftPrefer360}
-              onChange={(e) => setDraftPrefer360(e.target.checked)}
-            />
-            <span>Prioritaskan kamera 360° jika tersedia</span>
-          </label>
-          <label className="settings-label" htmlFor="input-mapillary-token">
-            Mapillary Client Token (opsional, gratis)
-          </label>
-          <input
-            id="input-mapillary-token"
-            type="password"
-            value={draftToken}
-            onChange={(e) => setDraftToken(e.target.value)}
-            placeholder="MLY|..."
-            className="settings-input"
-          />
+
+          {draftProvider === 'google' ? (
+            <>
+              <p className="settings-drawer__desc">
+                Cakupan <strong>~99% jalan & gang Indonesia</strong>. Hemat kuota: 1 perjalanan hanya terhitung <strong>1 sesi</strong> dari kuota gratis <strong>5.000 sesi/bulan</strong> Google Maps Platform.
+              </p>
+              <label className="settings-label" htmlFor="input-google-api-key">
+                Google Maps API Key (disimpan lokal di browser saja)
+              </label>
+              <input
+                id="input-google-api-key"
+                type="password"
+                value={draftGoogleKey}
+                onChange={(e) => setDraftGoogleKey(e.target.value)}
+                placeholder="AIzaSy..."
+                className="settings-input"
+              />
+              <p className="settings-note">
+                Tip: Aktifkan <strong>Maps JavaScript API</strong> di Google Cloud Console & pasang <em>Daily Quota Cap</em> agar selalu aman di batas gratis.
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="settings-drawer__desc">
+                Mode <strong>Cepat</strong> mengompres foto KartaView menjadi ~60–75 KB (WebP) agar lancar diputar seperti video.
+              </p>
+              <div className="quality-toggle-row" role="group" aria-label="Kualitas foto video">
+                <button
+                  type="button"
+                  className={`mode-chip ${draftQuality === 'fast' ? 'is-active' : ''}`}
+                  onClick={() => setDraftQuality('fast')}
+                >
+                  <span>Cepat (~70 KB)</span>
+                </button>
+                <button
+                  type="button"
+                  className={`mode-chip ${draftQuality === 'hd' ? 'is-active' : ''}`}
+                  onClick={() => setDraftQuality('hd')}
+                >
+                  <span>HD (~200 KB)</span>
+                </button>
+              </div>
+              <label className="settings-checkbox">
+                <input
+                  type="checkbox"
+                  checked={draftPrefer360}
+                  onChange={(e) => setDraftPrefer360(e.target.checked)}
+                />
+                <span>Prioritaskan kamera 360° jika tersedia</span>
+              </label>
+              <label className="settings-label" htmlFor="input-mapillary-token">
+                Mapillary Client Token (opsional, gratis tambal celah)
+              </label>
+              <input
+                id="input-mapillary-token"
+                type="password"
+                value={draftToken}
+                onChange={(e) => setDraftToken(e.target.value)}
+                placeholder="MLY|..."
+                className="settings-input"
+              />
+            </>
+          )}
+
+          <div className="settings-label">Tampilan Area Tanpa Foto Jalan</div>
+          <div className="quality-toggle-row" role="group" aria-label="Mode peta cadangan">
+            <button
+              type="button"
+              className={`mode-chip ${draftBasemap === 'satellite' ? 'is-active' : ''}`}
+              onClick={() => setDraftBasemap('satellite')}
+            >
+              <span>Satelit Nyata</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-chip ${draftBasemap === 'vector3d' ? 'is-active' : ''}`}
+              onClick={() => setDraftBasemap('vector3d')}
+            >
+              <span>Peta 3D</span>
+            </button>
+          </div>
+
           <div className="settings-drawer__actions">
             <button
               type="button"
@@ -405,10 +477,17 @@ export function SearchOverlay({
               id="btn-save-settings"
               className="btn-primary-sm"
               onClick={() => {
+                const cleanGoogleKey = draftGoogleKey.trim();
                 onSaveSettings({
+                  provider:
+                    draftProvider === 'google' && cleanGoogleKey.length > 10
+                      ? 'google'
+                      : 'free',
+                  googleMapsApiKey: cleanGoogleKey,
                   mapillaryToken: draftToken.trim(),
                   prefer360: draftPrefer360,
                   imageQuality: draftQuality,
+                  fallbackBasemap: draftBasemap,
                 });
                 setSettingsOpen(false);
               }}
@@ -620,7 +699,9 @@ export function SearchOverlay({
                             <span>
                               {imageryStats.isResolving
                                 ? imageryStats.statusMessage
-                                : `Foto jalan ${imageryStats.coveragePercent}% (${imageryStats.sphereCount} 360° · ${imageryStats.dashcamCount} dashcam)`}
+                                : typeof imageryStats.googleCount === 'number'
+                                  ? `Google Street View ${imageryStats.coveragePercent}% (${imageryStats.googleCount} panorama 360°)`
+                                  : `Foto jalan ${imageryStats.coveragePercent}% (${imageryStats.sphereCount} 360° · ${imageryStats.dashcamCount} dashcam)`}
                             </span>
                           </div>
                         </div>

@@ -23,17 +23,33 @@ export function saveFavorites(items: FavoriteRoute[]): void {
 }
 
 export function loadSettings(): AppSettings {
+  const defaults: AppSettings = {
+    provider: 'free',
+    googleMapsApiKey: '',
+    mapillaryToken: '',
+    prefer360: true,
+    imageQuality: 'fast',
+    fallbackBasemap: 'satellite',
+  };
+
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return { mapillaryToken: '', prefer360: true, imageQuality: 'fast' };
+    if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const googleKey =
+      typeof parsed.googleMapsApiKey === 'string' ? parsed.googleMapsApiKey.trim() : '';
+    const provider =
+      parsed.provider === 'google' && googleKey.length > 10 ? 'google' : 'free';
     return {
+      provider,
+      googleMapsApiKey: googleKey,
       mapillaryToken: typeof parsed.mapillaryToken === 'string' ? parsed.mapillaryToken : '',
       prefer360: typeof parsed.prefer360 === 'boolean' ? parsed.prefer360 : true,
       imageQuality: parsed.imageQuality === 'hd' ? 'hd' : 'fast',
+      fallbackBasemap: parsed.fallbackBasemap === 'vector3d' ? 'vector3d' : 'satellite',
     };
   } catch {
-    return { mapillaryToken: '', prefer360: true, imageQuality: 'fast' };
+    return defaults;
   }
 }
 

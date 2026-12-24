@@ -9,18 +9,28 @@ import {
   Box,
   Camera,
   Compass,
+  ExternalLink,
   Flag,
+  Globe,
   Loader2,
   RotateCcw,
+  Satellite,
   Undo2,
 } from 'lucide-react';
 import { formatDistance, formatDuration, formatShotDate } from '../engine/geometry';
-import type { ComputedRoute, FrameVisualMode, PlaybackFrame } from '../engine/types';
+import { buildGoogleStreetViewDeepLink } from '../engine/googleStreetView';
+import type {
+  BasemapStyle,
+  ComputedRoute,
+  FrameVisualMode,
+  PlaybackFrame,
+} from '../engine/types';
 
 interface TurnHudProps {
   route: ComputedRoute;
   frame: PlaybackFrame;
   effectiveMode: FrameVisualMode;
+  basemapStyle: BasemapStyle;
   isFreeLook: boolean;
   isResolving: boolean;
   isBuffering: boolean;
@@ -54,6 +64,7 @@ export function TurnHud({
   route,
   frame,
   effectiveMode,
+  basemapStyle,
   isFreeLook,
   isResolving,
   isBuffering,
@@ -64,7 +75,6 @@ export function TurnHud({
   const progressRatio = route.distanceMeters > 0 ? currDist / route.distanceMeters : 0;
   const remainingSec = Math.max(0, route.durationSeconds * (1 - progressRatio));
 
-  // Find current step & next upcoming turn step
   const currentStep = route.steps[frame.routePoint.stepIndex] ?? route.steps[0];
   const nextStep = route.steps[frame.routePoint.stepIndex + 1] ?? null;
 
@@ -72,9 +82,19 @@ export function TurnHud({
   const activeDisplayStep =
     nextStep && distToNext <= 220 ? nextStep : currentStep ?? route.steps[0];
 
-  const shotDateLabel = frame.photo?.shotDate ? formatShotDate(frame.photo.shotDate) : '';
+  const shotDateLabel = frame.googlePano?.shotDate
+    ? formatShotDate(frame.googlePano.shotDate)
+    : frame.photo?.shotDate
+      ? formatShotDate(frame.photo.shotDate)
+      : '';
   const providerLabel =
     frame.photo?.provider === 'mapillary' ? 'Mapillary' : 'KartaView';
+
+  const gsvUrl = buildGoogleStreetViewDeepLink(
+    frame.routePoint.lat,
+    frame.routePoint.lng,
+    frame.routePoint.lookAheadBearing,
+  );
 
   return (
     <div className="turn-hud-wrap" aria-live="polite">
@@ -105,6 +125,14 @@ export function TurnHud({
                 <Loader2 size={11} className="spin" />
                 <span>Buffering frame...</span>
               </span>
+            ) : effectiveMode === 'google-sv' ? (
+              <span className="source-pill source-pill--google">
+                <Globe size={11} />
+                <span>
+                  Google Street View
+                  {shotDateLabel ? ` · ${shotDateLabel}` : ''}
+                </span>
+              </span>
             ) : effectiveMode === 'sphere360' ? (
               <span className="source-pill source-pill--360">
                 <Compass size={11} />
@@ -123,19 +151,35 @@ export function TurnHud({
               </span>
             ) : (
               <span className="source-pill source-pill--3d">
-                <Box size={11} />
+                {basemapStyle === 'satellite' ? <Satellite size={11} /> : <Box size={11} />}
                 <span>
                   {isResolving && !frame.resolved
                     ? 'Memuat foto jalan...'
-                    : '3D Follow-Cam · Segmen tanpa foto'}
+                    : basemapStyle === 'satellite'
+                      ? 'Satelit Follow-Cam · Area tanpa foto'
+                      : '3D Follow-Cam · Area tanpa foto'}
                 </span>
               </span>
+            )}
+
+            {effectiveMode !== 'google-sv' && (
+              <a
+                id="btn-open-google-sv"
+                href={gsvUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="gsv-deeplink-btn"
+                title="Buka titik & arah kamera ini langsung di Google Street View (gratis, tanpa API key)"
+              >
+                <span>Google SV</span>
+                <ExternalLink size={10} />
+              </a>
             )}
           </div>
         </div>
       </div>
 
-      {isFreeLook && effectiveMode === 'sphere360' && (
+      {isFreeLook && (effectiveMode === 'sphere360' || effectiveMode === 'google-sv') && (
         <button
           type="button"
           id="btn-reset-camera"

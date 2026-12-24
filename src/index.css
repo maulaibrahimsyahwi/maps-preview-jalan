@@ -1170,6 +1170,43 @@ input {
   color: var(--ink-primary);
 }
 
+.source-pill--google {
+  background: rgba(52, 211, 153, 0.2);
+  color: #6ee7b7;
+}
+
+.gsv-deeplink-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink-primary);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.gsv-deeplink-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: var(--accent-emerald);
+}
+
+.google-sv-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.settings-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
 .quality-toggle-row {
   display: grid;
   grid-template-columns: 1fr 1fr;

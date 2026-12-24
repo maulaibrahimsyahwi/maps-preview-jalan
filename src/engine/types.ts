@@ -16,6 +16,10 @@ export type TravelMode = 'driving' | 'bike' | 'foot';
 
 export type ViewMode = 'hybrid' | 'photo-only' | 'map3d';
 
+export type ImageryProviderMode = 'free' | 'google';
+
+export type BasemapStyle = 'satellite' | 'vector3d';
+
 export interface RouteStep {
   index: number;
   maneuverType: string;
@@ -67,12 +71,20 @@ export interface StreetPhoto {
   provider: 'kartaview' | 'mapillary';
 }
 
-export type FrameVisualMode = 'sphere360' | 'dashcam' | 'map3d';
+export interface GooglePanoInfo {
+  panoId: string;
+  lat: number;
+  lng: number;
+  shotDate: string;
+}
+
+export type FrameVisualMode = 'sphere360' | 'dashcam' | 'google-sv' | 'map3d';
 
 export interface PlaybackFrame {
   index: number;
   routePoint: SampledRoutePoint;
   photo: StreetPhoto | null;
+  googlePano?: GooglePanoInfo | null;
   mode: FrameVisualMode;
   resolved: boolean;
 }
@@ -83,6 +95,7 @@ export interface ImageryResolutionStats {
   photoMatchedPoints: number;
   sphereCount: number;
   dashcamCount: number;
+  googleCount?: number;
   coveragePercent: number;
   isResolving: boolean;
   progressPercent: number;
@@ -102,7 +115,10 @@ export interface FavoriteRoute {
 export type ImageQuality = 'fast' | 'hd';
 
 export interface AppSettings {
+  provider: ImageryProviderMode;
+  googleMapsApiKey: string;
   mapillaryToken: string;
   prefer360: boolean;
   imageQuality: ImageQuality;
+  fallbackBasemap: BasemapStyle;
 }

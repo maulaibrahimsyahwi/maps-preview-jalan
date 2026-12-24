@@ -2,7 +2,13 @@ import { useEffect, useRef } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { ensureMapLibreWorker } from '../engine/maplibreSetup';
-import type { ComputedRoute, LatLng, PlaceResult, PlaybackFrame } from '../engine/types';
+import type {
+  BasemapStyle,
+  ComputedRoute,
+  LatLng,
+  PlaceResult,
+  PlaybackFrame,
+} from '../engine/types';
 
 ensureMapLibreWorker();
 
@@ -16,6 +22,7 @@ interface MapStageProps {
   frames: PlaybackFrame[];
   currentFrameIndex: number;
   isFollowCamActive: boolean;
+  basemapStyle: BasemapStyle;
   isPlaying: boolean;
   speed: number;
   pickMode: 'origin' | 'destination' | null;
@@ -25,11 +32,12 @@ interface MapStageProps {
 }
 
 /**
- * Full-viewport MapLibre GL 3D map powered by OpenFreeMap (100% free, zero API keys).
+ * Full-viewport MapLibre GL map powered by OpenFreeMap 3D + Esri World Imagery Satellite
+ * (both 100% free, zero API keys).
  * Serves two seamless roles:
  * 1. Interactive exploration & click-to-pin origin/destination map before playback.
- * 2. Smooth 3D Follow-Cam (pitch 65°, 3D buildings) automatically revealed whenever
- *    a segment has no street-level photo or when the user chooses Full 3D mode.
+ * 2. Smooth Satellite / 3D Follow-Cam automatically revealed whenever a road segment
+ *    has no street-level photo or when the user chooses Map/Satellite mode.
  */
 export function MapStage({
   origin,
@@ -39,6 +47,7 @@ export function MapStage({
   frames,
   currentFrameIndex,
   isFollowCamActive,
+  basemapStyle,
   isPlaying,
   speed,
   pickMode,
@@ -56,6 +65,9 @@ export function MapStage({
   callbacksRef.current = { onMapPick, onSelectRoute, onCenterChange, pickMode };
 
   const activeRoute = routes[activeRouteIndex] ?? null;
+  const showSatellite = isFollowCamActive && basemapStyle === 'satellite';
+  const showSatRef = useRef(showSatellite);
+  showSatRef.current = showSatellite;
 
   // Mount MapLibre map once
   useEffect(() => {
@@ -65,7 +77,7 @@ export function MapStage({
     const map = new maplibregl.Map({
       container,
       style: OPENFREEMAP_LIBERTY_STYLE,
-      center: [106.8456, -6.185], // Indonesia / Jakarta default, freely pannable worldwide
+      center: [106.8456, -6.185],
       zoom: 12.2,
       pitch: 32,
       bearing: 0,
@@ -76,7 +88,7 @@ export function MapStage({
     map.addControl(
       new maplibregl.AttributionControl({
         compact: true,
-        customAttribution: 'KartaView (CC-BY-SA) · OSRM',
+        customAttribution: 'Esri Satellite · KartaView (CC-BY-SA) · OSRM',
       }),
       'bottom-left',
     );
@@ -84,7 +96,33 @@ export function MapStage({
     map.on('load', () => {
       mapReadyRef.current = true;
 
-      // Sources for alternative routes, active route (base + covered segments)
+      // Find the first vector symbol (street/POI label) layer so Esri Satellite imagery
+      // and route ribbons sit cleanly UNDERNEATH crisp, upright, zero-watermark vector labels!
+      const styleLayers = map.getStyle()?.layers ?? [];
+      const firstSymbolId = styleLayers.find((layer) => layer.type === 'symbol')?.id;
+
+      map.addSource('esri-satellite', {
+        type: 'raster',
+        tiles: [
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        ],
+        tileSize: 256,
+        maxzoom: 19,
+      });
+
+      const satVis = showSatRef.current ? 'visible' : 'none';
+      map.addLayer(
+        {
+          id: 'satellite-imagery-layer',
+          type: 'raster',
+          source: 'esri-satellite',
+          layout: { visibility: satVis },
+          paint: { 'raster-opacity': 1 },
+        },
+        firstSymbolId,
+      );
+
+      // Route GeoJSON sources sit cleanly above Satellite/3D ground and below street labels
       map.addSource('alt-routes', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
@@ -98,56 +136,66 @@ export function MapStage({
         data: { type: 'FeatureCollection', features: [] },
       });
 
-      map.addLayer({
-        id: 'alt-routes-line',
-        type: 'line',
-        source: 'alt-routes',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#64748b',
-          'line-width': 5,
-          'line-opacity': 0.55,
-          'line-dasharray': [2, 1.5],
+      map.addLayer(
+        {
+          id: 'alt-routes-line',
+          type: 'line',
+          source: 'alt-routes',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#64748b',
+            'line-width': 5,
+            'line-opacity': 0.55,
+            'line-dasharray': [2, 1.5],
+          },
         },
-      });
+        firstSymbolId,
+      );
 
-      map.addLayer({
-        id: 'active-route-casing',
-        type: 'line',
-        source: 'active-route-base',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#0b1220',
-          'line-width': 10,
-          'line-opacity': 0.72,
+      map.addLayer(
+        {
+          id: 'active-route-casing',
+          type: 'line',
+          source: 'active-route-base',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#0b1220',
+            'line-width': 11,
+            'line-opacity': 0.78,
+          },
         },
-      });
+        firstSymbolId,
+      );
 
-      // Sky-blue base = 3D follow-cam segments
-      map.addLayer({
-        id: 'active-route-line',
-        type: 'line',
-        source: 'active-route-base',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#38bdf8',
-          'line-width': 6,
-          'line-opacity': 0.92,
+      map.addLayer(
+        {
+          id: 'active-route-line',
+          type: 'line',
+          source: 'active-route-base',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#38bdf8',
+            'line-width': 6.5,
+            'line-opacity': 0.94,
+          },
         },
-      });
+        firstSymbolId,
+      );
 
-      // Emerald overlay = segments with verified KartaView/Mapillary street photos
-      map.addLayer({
-        id: 'active-route-covered-line',
-        type: 'line',
-        source: 'active-route-covered',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#10b981',
-          'line-width': 6.5,
-          'line-opacity': 0.98,
+      map.addLayer(
+        {
+          id: 'active-route-covered-line',
+          type: 'line',
+          source: 'active-route-covered',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#10b981',
+            'line-width': 6.8,
+            'line-opacity': 0.98,
+          },
         },
-      });
+        firstSymbolId,
+      );
 
       map.on('click', 'alt-routes-line', (e: maplibregl.MapLayerMouseEvent) => {
         if (callbacksRef.current.pickMode) return;
@@ -189,6 +237,16 @@ export function MapStage({
       mapReadyRef.current = false;
     };
   }, []);
+
+  // Toggle Satellite vs 3D Vector layers instantaneously
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReadyRef.current) return;
+    const vis = showSatellite ? 'visible' : 'none';
+    if (map.getLayer('satellite-imagery-layer')) {
+      map.setLayoutProperty('satellite-imagery-layer', 'visibility', vis);
+    }
+  }, [showSatellite]);
 
   // Update cursor when pick-on-map mode changes
   useEffect(() => {
@@ -276,7 +334,6 @@ export function MapStage({
       map.once('load', applySources);
     }
 
-    // Fit overview bounds when not in follow-cam mode
     if (activeRoute && activeRoute.coordinates.length >= 2 && !isFollowCamActive) {
       const bounds = new maplibregl.LngLatBounds();
       for (const coord of activeRoute.coordinates) {
@@ -291,7 +348,7 @@ export function MapStage({
     }
   }, [routes, activeRoute, activeRouteIndex, isFollowCamActive]);
 
-  // Draw emerald overlay segments wherever real street photos exist
+  // Draw emerald overlay segments wherever real street photos (KartaView/Mapillary/Google SV) exist
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReadyRef.current) return;
@@ -306,7 +363,7 @@ export function MapStage({
     let currentLine: [number, number][] = [];
 
     for (const frame of frames) {
-      if (frame.photo) {
+      if (frame.photo || frame.googlePano) {
         currentLine.push([frame.routePoint.lng, frame.routePoint.lat]);
       } else {
         if (currentLine.length >= 2) {
@@ -330,7 +387,7 @@ export function MapStage({
     covSrc.setData({ type: 'FeatureCollection', features });
   }, [frames]);
 
-  // Animate 3D Follow-Cam & live vehicle puck along current playback frame
+  // Animate Satellite / 3D Follow-Cam & live vehicle puck along current playback frame
   useEffect(() => {
     const map = mapRef.current;
     const frame = frames[currentFrameIndex];
@@ -361,24 +418,24 @@ export function MapStage({
     }
 
     if (isFollowCamActive) {
-      const duration = isPlaying ? Math.max(180, Math.round(920 / Math.max(0.5, speed))) : 420;
+      const duration = isPlaying ? Math.max(180, Math.round(780 / Math.max(0.5, speed))) : 420;
       map.easeTo({
         center: [lng, lat],
         bearing: lookAheadBearing,
-        pitch: 66,
-        zoom: 18.1,
+        pitch: basemapStyle === 'satellite' ? 62 : 66,
+        zoom: basemapStyle === 'satellite' ? 18.4 : 18.1,
         duration,
-        easing: (t: number) => t, // Linear during continuous playback feels like gliding smoothly
+        easing: (t: number) => t,
       });
     }
-  }, [frames, currentFrameIndex, isFollowCamActive, isPlaying, speed]);
+  }, [frames, currentFrameIndex, isFollowCamActive, basemapStyle, isPlaying, speed]);
 
   return (
     <div
       ref={containerRef}
       id="main-map-stage"
       className="map-stage"
-      aria-label="Peta interaktif 3D"
+      aria-label="Peta interaktif 3D dan Satelit"
     />
   );
 }

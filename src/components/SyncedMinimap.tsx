@@ -144,7 +144,7 @@ export function SyncedMinimap({
     }> = [];
     let seg: [number, number][] = [];
     for (const f of frames) {
-      if (f.photo) {
+      if (f.photo || f.googlePano) {
         seg.push([f.routePoint.lng, f.routePoint.lat]);
       } else {
         if (seg.length >= 2) {

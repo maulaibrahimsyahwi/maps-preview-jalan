@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DashcamViewer } from './components/DashcamViewer';
+import { GoogleStreetViewPlayer } from './components/GoogleStreetViewPlayer';
 import { MapStage } from './components/MapStage';
 import { SearchOverlay } from './components/SearchOverlay';
 import { SphereViewer360 } from './components/SphereViewer360';
@@ -7,6 +8,7 @@ import { SyncedMinimap } from './components/SyncedMinimap';
 import { TurnHud } from './components/TurnHud';
 import { VideoControls } from './components/VideoControls';
 import { reverseGeocode } from './engine/geocoder';
+import { resolveGoogleRoutePanos } from './engine/googleStreetView';
 import { FramePreloader, resolveRouteImagery } from './engine/imageryProvider';
 import { computeFastestRoutes } from './engine/router';
 import {
@@ -19,6 +21,7 @@ import {
 } from './engine/storage';
 import type {
   AppSettings,
+  BasemapStyle,
   ComputedRoute,
   FavoriteRoute,
   FrameVisualMode,
@@ -55,9 +58,12 @@ export function App() {
   const [searchCollapsed, setSearchCollapsed] = useState(false);
   const [favorites, setFavorites] = useState<FavoriteRoute[]>(() => loadFavorites());
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [basemapStyle, setBasemapStyle] = useState<BasemapStyle>(
+    () => loadSettings().fallbackBasemap,
+  );
   const [toast, setToast] = useState<string | null>(null);
 
-  // Remember latest loaded 360° & dashcam photos so viewers stay warm without flicker
+  // Warm refs so viewers preserve state/WebGL context across short gaps
   const [lastSpherePhoto, setLastSpherePhoto] = useState<{
     id: string;
     url: string;
@@ -69,6 +75,7 @@ export function App() {
     url: string;
     fallbackUrl: string;
   } | null>(null);
+  const [lastGooglePanoId, setLastGooglePanoId] = useState<string>('');
   const [failedPhotoIds, setFailedPhotoIds] = useState<Set<string>>(() => new Set());
 
   const [preloader] = useState<FramePreloader>(() => new FramePreloader());
@@ -79,11 +86,13 @@ export function App() {
 
   const activeRoute = routes[activeRouteIndex] ?? null;
   const activeFrame = frames[currentIndex] ?? null;
+  const isGoogleMode =
+    settings.provider === 'google' && settings.googleMapsApiKey.trim().length > 10;
 
   const showToast = useCallback((message: string) => {
     setToast(message);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
   const handlePhotoFailed = useCallback((photoId: string) => {
@@ -95,16 +104,21 @@ export function App() {
     });
   }, []);
 
-  // Determine effective visual mode for current frame (automatically falls back to 3D on failed CDN photos)
+  // Determine effective visual mode for current frame
   const effectiveMode: FrameVisualMode = useMemo(() => {
     if (!activeFrame) return 'map3d';
     if (viewMode === 'map3d') return 'map3d';
+    if (isGoogleMode && activeFrame.googlePano?.panoId) return 'google-sv';
     if (!activeFrame.photo || failedPhotoIds.has(activeFrame.photo.id)) return 'map3d';
     return activeFrame.photo.projection === 'SPHERE' ? 'sphere360' : 'dashcam';
-  }, [activeFrame, viewMode, failedPhotoIds]);
+  }, [activeFrame, viewMode, isGoogleMode, failedPhotoIds]);
 
-  // Keep warm photo refs updated
+  // Keep warm viewer payloads updated
   useEffect(() => {
+    if (activeFrame?.googlePano?.panoId) {
+      setLastGooglePanoId(activeFrame.googlePano.panoId);
+      return;
+    }
     if (!activeFrame?.photo || failedPhotoIds.has(activeFrame.photo.id)) return;
     if (activeFrame.photo.projection === 'SPHERE') {
       setLastSpherePhoto({
@@ -122,7 +136,7 @@ export function App() {
     }
   }, [activeFrame, failedPhotoIds]);
 
-  // Start resolving street imagery whenever activeRoute or settings change
+  // Start resolving street imagery (Google Street View OR Free KartaView + Mapillary)
   const startImageryResolution = useCallback(
     (route: ComputedRoute, currentSettings: AppSettings) => {
       imageryAbortRef.current?.abort();
@@ -136,15 +150,47 @@ export function App() {
       setIsBuffering(false);
       autoPlayTriggeredRef.current = false;
 
-      // Seed skeleton frames immediately so minimap & 3D follow-cam work instantly
       const skeleton: PlaybackFrame[] = route.sampledPoints.map((pt, idx) => ({
         index: idx,
         routePoint: pt,
         photo: null,
+        googlePano: null,
         mode: 'map3d',
         resolved: false,
       }));
       setFrames(skeleton);
+
+      const useGoogle =
+        currentSettings.provider === 'google' &&
+        currentSettings.googleMapsApiKey.trim().length > 10;
+
+      if (useGoogle) {
+        resolveGoogleRoutePanos({
+          apiKey: currentSettings.googleMapsApiKey.trim(),
+          sampledPoints: route.sampledPoints,
+          signal: ctrl.signal,
+          onUpdate: (updatedFrames, stats) => {
+            setFrames(updatedFrames);
+            setImageryStats(stats);
+
+            if (
+              !autoPlayTriggeredRef.current &&
+              (stats.photoMatchedPoints >= 3 || stats.progressPercent >= 15 || !stats.isResolving)
+            ) {
+              autoPlayTriggeredRef.current = true;
+              setIsPlaying(true);
+            }
+          },
+          onError: (msg) => {
+            showToast(msg);
+            const fallbackSettings: AppSettings = { ...currentSettings, provider: 'free' };
+            setSettings(fallbackSettings);
+            saveSettings(fallbackSettings);
+            startImageryResolution(route, fallbackSettings);
+          },
+        });
+        return;
+      }
 
       resolveRouteImagery({
         sampledPoints: route.sampledPoints,
@@ -156,7 +202,6 @@ export function App() {
           setFrames(updatedFrames);
           setImageryStats(stats);
 
-          // Pre-buffer the very first few street photos immediately before starting auto-play
           if (
             !autoPlayTriggeredRef.current &&
             (stats.photoMatchedPoints >= 3 || stats.progressPercent >= 25 || !stats.isResolving)
@@ -186,7 +231,21 @@ export function App() {
         },
       });
     },
-    [preloader],
+    [preloader, showToast],
+  );
+
+  // Fallback gracefully if Google Street View rejects the user's API key at render time
+  const handleGoogleAuthError = useCallback(
+    (msg: string) => {
+      showToast(msg);
+      const fallbackSettings: AppSettings = { ...settings, provider: 'free' };
+      setSettings(fallbackSettings);
+      saveSettings(fallbackSettings);
+      if (activeRoute) {
+        startImageryResolution(activeRoute, fallbackSettings);
+      }
+    },
+    [settings, activeRoute, startImageryResolution, showToast],
   );
 
   // Compute fastest + alternative routes for ANY origin/destination globally
@@ -247,9 +306,9 @@ export function App() {
     };
   }, [preloader]);
 
-  // Ordered video buffer: keep up to 20 upcoming frames pre-decoded in strict playback order
+  // Ordered video buffer for KartaView / Mapillary mode (20 frames ahead)
   useEffect(() => {
-    if (frames.length === 0) return;
+    if (isGoogleMode || frames.length === 0) return;
     const ordered: Array<{ url: string; fallbackUrl?: string }> = [];
     for (let offset = 0; offset <= 20; offset++) {
       const f = frames[currentIndex + offset];
@@ -258,9 +317,9 @@ export function App() {
       }
     }
     preloader.preloadOrdered(ordered);
-  }, [frames, currentIndex, preloader, failedPhotoIds]);
+  }, [isGoogleMode, frames, currentIndex, preloader, failedPhotoIds]);
 
-  // Buffer-aware playback engine: NEVER skips past a frame before its lightweight WebP is ready
+  // Buffer-aware playback engine supporting KartaView, Mapillary, Google Street View & Satellite/3D
   useEffect(() => {
     if (!isPlaying || frames.length < 2) {
       setIsBuffering(false);
@@ -269,14 +328,16 @@ export function App() {
 
     let cancelled = false;
     const current = frames[currentIndex];
-    const hasPhoto =
+    const hasGoogle = isGoogleMode && Boolean(current?.googlePano?.panoId) && viewMode !== 'map3d';
+    const hasFreePhoto =
+      !isGoogleMode &&
       Boolean(current?.photo) &&
       !failedPhotoIds.has(current.photo!.id) &&
       viewMode !== 'map3d';
-    const baseMs = hasPhoto ? 760 : 420;
+
+    const baseMs = hasGoogle ? 880 : hasFreePhoto ? 760 : 420;
     const intervalMs = Math.max(140, Math.round(baseMs / Math.max(0.5, speed)));
 
-    // Compute exact next index before waiting
     const computeNextIndex = (): number | null => {
       if (currentIndex >= frames.length - 1) return null;
       const next = currentIndex + 1;
@@ -302,6 +363,7 @@ export function App() {
 
       const nextFrame = frames[nextIdx];
       const nextPhoto =
+        !isGoogleMode &&
         viewMode !== 'map3d' &&
         nextFrame?.photo &&
         !failedPhotoIds.has(nextFrame.photo.id)
@@ -334,6 +396,7 @@ export function App() {
     };
   }, [
     isPlaying,
+    isGoogleMode,
     frames,
     currentIndex,
     speed,
@@ -357,7 +420,7 @@ export function App() {
     [routes, activeRouteIndex, settings, startImageryResolution],
   );
 
-  // Change travel mode — immediately recompute if a route is already active
+  // Change travel mode
   const handleChangeTravelMode = useCallback(
     (nextMode: TravelMode) => {
       setTravelMode(nextMode);
@@ -511,14 +574,34 @@ export function App() {
   const handleSaveSettings = useCallback(
     (next: AppSettings) => {
       setSettings(next);
+      setBasemapStyle(next.fallbackBasemap);
       saveSettings(next);
-      showToast('Pengaturan tersimpan.');
+      showToast(
+        next.provider === 'google'
+          ? 'Mode Google Street View aktif!'
+          : 'Pengaturan tersimpan.',
+      );
       if (activeRoute) {
         startImageryResolution(activeRoute, next);
       }
     },
     [activeRoute, startImageryResolution, showToast],
   );
+
+  const handleToggleBasemap = useCallback(() => {
+    setBasemapStyle((prev) => {
+      const next: BasemapStyle = prev === 'satellite' ? 'vector3d' : 'satellite';
+      const updated = { ...settings, fallbackBasemap: next };
+      setSettings(updated);
+      saveSettings(updated);
+      showToast(
+        next === 'satellite'
+          ? 'Fallback beralih ke Satelit Nyata (Esri)'
+          : 'Fallback beralih ke Peta 3D (OpenFreeMap)',
+      );
+      return next;
+    });
+  }, [settings, showToast]);
 
   const handleSelectPreset = useCallback(
     (orig: PlaceResult, dest: PlaceResult, mode?: TravelMode) => {
@@ -531,7 +614,7 @@ export function App() {
     [travelMode, runRouteCalculation],
   );
 
-  // Keyboard shortcuts (Space = Play/Pause, Arrows = Step, Shift+Arrows = Jump Turn, Esc = Cancel Pick)
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -567,12 +650,16 @@ export function App() {
 
   const isFollowCamActive = Boolean(activeRoute && activeFrame && effectiveMode === 'map3d');
   const showStreetOverlay = Boolean(
-    activeRoute && activeFrame && (effectiveMode === 'sphere360' || effectiveMode === 'dashcam'),
+    activeRoute &&
+      activeFrame &&
+      (effectiveMode === 'sphere360' ||
+        effectiveMode === 'dashcam' ||
+        effectiveMode === 'google-sv'),
   );
 
   return (
     <main className="app-shell">
-      {/* Base Layer: Persistent Full-Screen MapLibre 3D Map & Seamless 3D Follow-Cam */}
+      {/* Base Layer: Full-Screen MapLibre Map (OpenFreeMap 3D + Esri Satellite Follow-Cam) */}
       <MapStage
         origin={origin}
         destination={destination}
@@ -581,6 +668,7 @@ export function App() {
         frames={frames}
         currentFrameIndex={currentIndex}
         isFollowCamActive={isFollowCamActive}
+        basemapStyle={basemapStyle}
         isPlaying={isPlaying}
         speed={speed}
         pickMode={pickMode}
@@ -589,12 +677,30 @@ export function App() {
         onCenterChange={setMapCenter}
       />
 
-      {/* Street-Level Photo Overlay (360° WebGL & Smooth Dashcam Crossfade) */}
+      {/* Street-Level Photo Overlay (Google Street View OR 360° WebGL / Smooth Dashcam) */}
       <div
         className={`street-overlay ${showStreetOverlay ? 'is-visible' : ''}`}
         aria-hidden={!showStreetOverlay}
       >
-        {lastSpherePhoto && (
+        {isGoogleMode && (
+          <div
+            className={`viewer-layer ${effectiveMode === 'google-sv' ? 'is-active' : ''}`}
+          >
+            <GoogleStreetViewPlayer
+              apiKey={settings.googleMapsApiKey}
+              panoId={activeFrame?.googlePano?.panoId ?? lastGooglePanoId}
+              targetBearing={activeFrame?.routePoint.lookAheadBearing ?? 0}
+              isFreeLook={isFreeLook}
+              onEnterFreeLook={() => {
+                setIsFreeLook(true);
+                setIsPlaying(false);
+              }}
+              onAuthError={handleGoogleAuthError}
+            />
+          </div>
+        )}
+
+        {!isGoogleMode && lastSpherePhoto && (
           <div
             className={`viewer-layer ${effectiveMode === 'sphere360' ? 'is-active' : ''}`}
           >
@@ -616,7 +722,7 @@ export function App() {
           </div>
         )}
 
-        {lastDashcamPhoto && (
+        {!isGoogleMode && lastDashcamPhoto && (
           <div
             className={`viewer-layer ${effectiveMode === 'dashcam' ? 'is-active' : ''}`}
           >
@@ -672,6 +778,7 @@ export function App() {
           route={activeRoute}
           frame={activeFrame}
           effectiveMode={effectiveMode}
+          basemapStyle={basemapStyle}
           isFreeLook={isFreeLook}
           isResolving={imageryStats?.isResolving ?? false}
           isBuffering={isBuffering}
@@ -679,7 +786,7 @@ export function App() {
         />
       )}
 
-      {/* Bottom-Right Synced Interactive Minimap (shown during street photo playback) */}
+      {/* Bottom-Right Synced Interactive Minimap */}
       {activeRoute && frames.length > 0 && (
         <SyncedMinimap
           route={activeRoute}
@@ -702,6 +809,7 @@ export function App() {
           isBuffering={isBuffering}
           speed={speed}
           viewMode={viewMode}
+          basemapStyle={basemapStyle}
           keyTurnsOnly={keyTurnsOnly}
           imageryStats={imageryStats}
           isSavedFavorite={isSavedFavorite}
@@ -726,6 +834,7 @@ export function App() {
           onJumpTurn={handleJumpTurn}
           onChangeSpeed={setSpeed}
           onChangeViewMode={setViewMode}
+          onToggleBasemap={handleToggleBasemap}
           onToggleKeyTurns={() => {
             setKeyTurnsOnly((k) => {
               const next = !k;

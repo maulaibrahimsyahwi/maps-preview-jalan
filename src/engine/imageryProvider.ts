@@ -556,6 +556,44 @@ export async function resolveRouteImagery(options: ResolveRouteImageryOptions): 
     }
   }
 
+  // Second pass: if user supplied a free Mapillary token, fill any remaining unmatched gaps!
+  if (!signal.aborted && mapillaryToken && mapillaryToken.trim().length > 10) {
+    const preCheck = matchPhotosToRoute(sampledPoints, spatialIndex, totalPoints - 1, prefer360);
+    let lastMlyDist = -9999;
+    let mlyCalls = 0;
+    const MAX_MLY_CALLS = 10;
+
+    for (const f of preCheck.frames) {
+      if (signal.aborted || mlyCalls >= MAX_MLY_CALLS) break;
+      if (f.photo) continue;
+      if (f.routePoint.distFromStart - lastMlyDist < 260) continue;
+
+      lastMlyDist = f.routePoint.distFromStart;
+      mlyCalls++;
+      apiCallsUsed++;
+      try {
+        const mlyPhotos = await fetchMapillaryGap(
+          f.routePoint.lat,
+          f.routePoint.lng,
+          mapillaryToken.trim(),
+          imageQuality,
+          signal,
+        );
+        if (signal.aborted) return;
+        if (mlyPhotos.length > 0) {
+          spatialIndex.addMany(mlyPhotos);
+          emitProgress(
+            totalPoints - 1,
+            true,
+            `Menambal celah dengan Mapillary · ${spatialIndex.size} foto tersedia`,
+          );
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+      }
+    }
+  }
+
   enrichSequenceHeadings(spatialIndex.getAll());
   if (!signal.aborted) {
     emitProgress(totalPoints - 1, false, 'Rute siap diputar');

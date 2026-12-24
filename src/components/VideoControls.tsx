@@ -11,12 +11,14 @@ import {
   Loader2,
   Pause,
   Play,
+  Satellite,
   Share2,
   SkipBack,
   SkipForward,
 } from 'lucide-react';
 import { formatDistance } from '../engine/geometry';
 import type {
+  BasemapStyle,
   ComputedRoute,
   ImageryResolutionStats,
   PlaybackFrame,
@@ -33,6 +35,7 @@ interface VideoControlsProps {
   isBuffering: boolean;
   speed: number;
   viewMode: ViewMode;
+  basemapStyle: BasemapStyle;
   keyTurnsOnly: boolean;
   imageryStats: ImageryResolutionStats | null;
   isSavedFavorite: boolean;
@@ -42,6 +45,7 @@ interface VideoControlsProps {
   onJumpTurn: (direction: -1 | 1) => void;
   onChangeSpeed: (speed: number) => void;
   onChangeViewMode: (mode: ViewMode) => void;
+  onToggleBasemap: () => void;
   onToggleKeyTurns: () => void;
   onSaveFavorite: () => void;
   onShareRoute: () => void;
@@ -55,6 +59,7 @@ export function VideoControls({
   isBuffering,
   speed,
   viewMode,
+  basemapStyle,
   keyTurnsOnly,
   imageryStats,
   isSavedFavorite,
@@ -64,6 +69,7 @@ export function VideoControls({
   onJumpTurn,
   onChangeSpeed,
   onChangeViewMode,
+  onToggleBasemap,
   onToggleKeyTurns,
   onSaveFavorite,
   onShareRoute,
@@ -76,7 +82,6 @@ export function VideoControls({
   const progressPct = (currentIndex / maxIdx) * 100;
   const bufferPct = imageryStats?.progressPercent ?? 0;
 
-  // Turn marker positions on scrubber bar
   const turnMarkers = useMemo(() => {
     if (totalFrames < 2 || route.distanceMeters <= 0) return [];
     return route.steps
@@ -88,13 +93,12 @@ export function VideoControls({
       }));
   }, [route, totalFrames]);
 
-  // Build compact coverage strips for visual feedback along the scrubber
   const coverageStrips = useMemo(() => {
     if (totalFrames < 2) return [];
     const strips: Array<{ left: number; width: number }> = [];
     let startIdx: number | null = null;
     for (let i = 0; i < totalFrames; i++) {
-      if (frames[i].photo) {
+      if (frames[i].photo || frames[i].googlePano) {
         if (startIdx === null) startIdx = i;
       } else if (startIdx !== null) {
         strips.push({
@@ -295,13 +299,42 @@ export function VideoControls({
             className={`mode-toggle-btn ${viewMode === 'map3d' ? 'is-active' : ''}`}
             title={
               viewMode === 'map3d'
-                ? 'Sedang Mode 3D Penuh — klik untuk kembali ke Auto Foto + 3D'
-                : 'Sedang Auto Foto Jalan + 3D — klik untuk Mode 3D Penuh'
+                ? 'Sedang Mode Peta/Satelit Penuh — klik untuk kembali ke Auto Foto Jalan'
+                : 'Sedang Auto Foto Jalan — klik untuk Mode Peta/Satelit Penuh'
             }
             onClick={() => onChangeViewMode(viewMode === 'map3d' ? 'hybrid' : 'map3d')}
           >
-            {viewMode === 'map3d' ? <Box size={14} /> : <Layers size={14} />}
-            <span className="hide-sm">{viewMode === 'map3d' ? '3D' : 'Hybrid'}</span>
+            {viewMode === 'map3d' ? (
+              basemapStyle === 'satellite' ? (
+                <Satellite size={14} />
+              ) : (
+                <Box size={14} />
+              )
+            ) : (
+              <Layers size={14} />
+            )}
+            <span className="hide-sm">
+              {viewMode === 'map3d'
+                ? basemapStyle === 'satellite'
+                  ? 'Satelit'
+                  : '3D'
+                : 'Hybrid'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-toggle-basemap"
+            className={`ctrl-btn ${basemapStyle === 'satellite' ? 'is-saved' : ''}`}
+            title={
+              basemapStyle === 'satellite'
+                ? 'Fallback sedang Satelit Nyata — klik untuk ganti ke Peta 3D'
+                : 'Fallback sedang Peta 3D — klik untuk ganti ke Satelit Nyata'
+            }
+            aria-label="Ganti layer Satelit atau Peta 3D"
+            onClick={onToggleBasemap}
+          >
+            {basemapStyle === 'satellite' ? <Satellite size={15} /> : <Box size={15} />}
           </button>
 
           <button
